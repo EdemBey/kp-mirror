@@ -1,4 +1,4 @@
-# Daily: Wikidata's IMDb → Kinopoisk ids (tools/kp-mirror.mjs) on the orphan branch `kp-data`, served by GitHub Pages.
+# Daily: Wikidata's IMDb → Kinopoisk ids and a day's worth of Kinopoisk's unofficial API (tools/kp-mirror.mjs) on the orphan branch `kp-data`, served by GitHub Pages.
 # One forced commit a run: the history of a table would only grow the repository.
 name: Kinopoisk ids
 
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   mirror:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,13 +26,18 @@ jobs:
       - run: node tools/kp-mirror.test.mjs
       - name: Fetch the published table
         run: |
-          if git ls-remote --exit-code --heads origin kp-data >/dev/null; then
+          rc=0; git ls-remote --exit-code --heads origin kp-data >/dev/null || rc=$?
+          if [ $rc = 0 ]; then
             git fetch --depth 1 origin kp-data
             git worktree add data FETCH_HEAD
-          else
+          elif [ $rc = 2 ]; then # no such branch: the first run
             mkdir data
+          else # GitHub did not answer: starting empty would publish over weeks of answers
+            exit $rc
           fi
       - run: node tools/kp-mirror.mjs data
+        env:
+          KP_API_KEY: ${{ secrets.KP_API_KEY }} # 500 requests a day
       - name: Publish to kp-data
         run: |
           cd data

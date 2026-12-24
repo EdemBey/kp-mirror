@@ -1,5 +1,6 @@
 // The Kinopoisk id of every title Wikidata knows by its IMDb id, as small JSON files for GitHub Pages:
 //   node tools/kp-mirror.mjs <out folder>
+// and, with KP_API_KEY set, what kp-api.mjs finds for the titles it does not.
 // i/NNN.json, NNN = the IMDb number % 1024: {"133093": 301} (tt0133093 → 301). manifest.json: when, how many.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +34,10 @@ export const enough = (titles, before) => titles >= 200000 && titles >= before *
 
 async function main(out) {
   const query = 'SELECT ?m ?k WHERE { ?i wdt:P2603 ?k; wdt:P345 ?m }';
+  const api = await import('./kp-api.mjs');
+  const kept = path.join(out, 'api.json');
+  // a broken file stops the run: weeks of answers are not to be started over
+  const answers = fs.existsSync(kept) ? JSON.parse(fs.readFileSync(kept, 'utf8')) : {};
   let before = 0;
   try { before = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8')).titles; } catch { /* the first run */ }
   let files, titles = 0;
@@ -43,16 +48,31 @@ async function main(out) {
         headers: { Accept: 'text/csv', 'User-Agent': 'kp-mirror/1.0' }, signal: AbortSignal.timeout(180000),
       });
       const csv = r.ok ? await r.text() : '';
-      if (csv.endsWith('\n')) ({ files, titles } = shards(csv)); // cut off half way: no line end
+      if (csv.endsWith('\n')) { // cut off half way: no line end
+        ({ files, titles } = shards(csv));
+        titles += api.merge(structuredClone(files), answers); // the count only: merged once, when today's answers are in
+      }
       if (enough(titles, before)) break;
       console.log('wikidata', r.status, titles, 'titles');
     } catch (e) { console.log('wikidata', e.message); }
   }
   if (!enough(titles, before)) throw new Error(`${titles} titles, ${before} published: the published table stays`);
+  if (process.env.KP_API_KEY) {
+    try {
+      const today = Math.floor(Date.now() / 86400000);
+      const asked = await api.ask(api.pick(await api.imdbTitles(), files, answers, today, 490), answers, today, process.env.KP_API_KEY);
+      console.log(`kinopoisk api: ${asked} asked`);
+    } catch (e) { console.log('::warning::kinopoisk api: ' + e.message); } // Wikidata's table is published all the same
+  }
+  api.merge(files, answers);
+  titles = 0;
+  for (const ids of files.values()) titles += Object.keys(ids).length;
   fs.mkdirSync(path.join(out, 'i'), { recursive: true });
   for (const [name, ids] of files) fs.writeFileSync(path.join(out, name), JSON.stringify(ids));
+  fs.writeFileSync(kept, JSON.stringify(answers));
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ generatedAt: Math.floor(Date.now() / 1000), titles }));
   console.log(titles, 'titles');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv[2]);
+// no await: kp-api.mjs imports this module and would wait for it for ever
+if (import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv[2]);
