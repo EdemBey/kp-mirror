@@ -1,11 +1,11 @@
-// Popular TMDB titles Wikidata has no Kinopoisk id for, asked of poiskkino.dev by their TMDB ids, 200 at once. TMDB's own daily
-// lists say which are popular; nothing of them is published. The answers live in api.json beside the tables.
+// TMDB titles Wikidata has no Kinopoisk id for, asked of poiskkino.dev by their TMDB ids, 240 at once. TMDB's own daily lists
+// say which there are and how popular; nothing of them is published. The answers live in api.json beside the tables.
 import readline from 'node:readline';
 import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 
-const BATCH = 200; // the API's page is 250 cards: room for ids with several
-const AGAIN = 30; // days until a title Kinopoisk did not have is asked again
+const BATCH = 240; // the API's page is 250 cards: room for ids with several
+const AGAIN = 30; // days until a popular title Kinopoisk did not have is asked again; the rest are asked once
 const DAY = 86400000;
 
 // ids: Wikidata's Map of TMDB number → Kinopoisk id. answers: {TMDB number: [Kinopoisk id or 0, day asked]}. Wikidata's ids
@@ -17,11 +17,14 @@ export function merge(ids, answers) {
   return new Map([...ids, ...added.filter(([, kp]) => uses.get(kp) === 1)]);
 }
 
-// What to ask today. titles: [TMDB number, popularity]. Those never asked first, the popular before the rest.
-export function pick(titles, ids, answers, today) {
-  const wanted = titles.filter(([n]) => !ids.has(n) && !(answers[n] && (answers[n][0] || today - answers[n][1] < AGAIN)));
+// What to ask today. titles: [TMDB number, popularity], popular: from which one. Popular ones never asked, then those
+// asked long ago; rest: the others never asked. The most popular first.
+export function pick(titles, ids, answers, today, popular) {
+  const wanted = titles.filter(([n, p]) => p >= popular && !ids.has(n) && !(answers[n] && (answers[n][0] || today - answers[n][1] < AGAIN)));
   return wanted.sort(([a, x], [b, y]) => !!answers[a] - !!answers[b] || y - x).map(([n]) => n);
 }
+export const rest = (titles, ids, answers, popular) =>
+  titles.filter(([n, p]) => p < popular && !ids.has(n) && !answers[n]).sort((a, b) => b[1] - a[1]).map(([n]) => n);
 
 // The API's answer about these numbers → {number: Kinopoisk id}; 0 for a title it has not or has several cards of.
 export function idsIn(json, numbers, series) {
@@ -32,7 +35,7 @@ export function idsIn(json, numbers, series) {
 }
 
 // TMDB's list of a day is out by 8:00 UTC: today's, else yesterday's.
-export async function tmdbTitles(name, least) {
+export async function tmdbTitles(name) {
   for (const back of [0, 1, 2]) {
     const [y, m, d] = new Date(Date.now() - back * DAY).toISOString().slice(0, 10).split('-');
     const r = await fetch(`https://files.tmdb.org/p/exports/${name}_${m}_${d}_${y}.json.gz`, { signal: AbortSignal.timeout(120000) });
@@ -43,7 +46,7 @@ export async function tmdbTitles(name, least) {
     const lines = readline.createInterface({ input: gunzip }).on('error', () => {}); // one after the loop has ended would stop the run
     for await (const line of lines) {
       const t = JSON.parse(line);
-      if (t.popularity >= least) titles.push([t.id, t.popularity]);
+      titles.push([t.id, t.popularity]);
     }
     return titles;
   }

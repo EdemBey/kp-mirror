@@ -1,18 +1,18 @@
-// The Kinopoisk ids of every title Wikidata knows by its TMDB or IMDb id and, with POISKKINO_KEY set, of the popular TMDB titles it
-// does not (kp-api.mjs), as small JSON files for GitHub Pages:
+// The Kinopoisk ids of every title Wikidata knows by its TMDB or IMDb id and, with POISKKINO_KEY set, of the TMDB titles it does
+// not (kp-api.mjs), as small JSON files for GitHub Pages:
 //   node tools/kp-mirror.mjs <out folder>
 // m/NNN.json: films by TMDB id, t/NNN.json: series by TMDB id (TMDB numbers them apart), i/NNN.json: both by IMDb id. NNN = the
 // number % 1024: i/997.json {"133093": 301} (tt0133093 → 301). manifest.json: when, how many Wikidata gave.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ask, merge, pick, tmdbTitles } from './kp-api.mjs';
+import { ask, merge, pick, rest, tmdbTitles } from './kp-api.mjs';
 
 export const FILES = 1024;
 export const fileOf = (n) => String(n % FILES).padStart(3, '0') + '.json';
 
 // least: Wikidata's service cuts a query off at a minute and may end the answer half way: fewer than this is not published.
-// list, popular: TMDB's daily list and the popularity its titles are asked of the API from.
+// list, popular: TMDB's daily list and the popularity from which its titles are asked of the API before all others.
 const TABLES = [
   { dir: 'i', name: 'titles', prop: 'P345', least: 200000 },
   { dir: 'm', name: 'films', prop: 'P4947', least: 150000, list: 'movie_ids', popular: 2 },
@@ -70,16 +70,23 @@ async function main(out) {
   // one Kinopoisk id for the film and the series of one TMDB number: Wikidata has it wrong for one of them, neither stays
   for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); }
   let left = 190; // requests; the free key has 200 a day
-  for (const { dir, name, list, popular } of TABLES) {
-    if (!list) continue;
-    answers[dir] ||= {};
-    if (process.env.POISKKINO_KEY) {
-      try {
-        const numbers = pick(await tmdbTitles(list, popular), ids[dir], answers[dir], today);
-        left -= await ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, left);
-      } catch (e) { console.log(`::warning::${name}: ${e.message}`); } // Wikidata's tables are published all the same
-    }
+  const tmdb = TABLES.filter((t) => t.list);
+  for (const { dir } of tmdb) answers[dir] ||= {};
+  if (process.env.POISKKINO_KEY) {
+    try {
+      const titles = {};
+      for (const { dir, list } of tmdb) titles[dir] = await tmdbTitles(list);
+      const send = async (dir, numbers, limit) => { left -= await ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, limit); };
+      for (const { dir, popular } of tmdb) await send(dir, pick(titles[dir], ids[dir], answers[dir], today, popular), left);
+      // the million others in about a month: the series, five times fewer, get half of a day until they are done
+      const [m, t] = tmdb;
+      await send('t', rest(titles.t, ids.t, answers.t, t.popular), Math.ceil(left / 2));
+      await send('m', rest(titles.m, ids.m, answers.m, m.popular), left);
+    } catch (e) { console.log(`::warning::${e.message}`); } // Wikidata's tables are published all the same
+  }
+  for (const { dir } of tmdb) {
     ids[dir] = merge(ids[dir], answers[dir]);
+    console.log(dir, Object.keys(answers[dir]).length, 'answered so far');
   }
   for (const { dir, name } of TABLES) {
     const files = Array.from({ length: FILES }, () => ({}));

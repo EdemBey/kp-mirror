@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { idsIn, merge, pick } from './kp-api.mjs';
+import { idsIn, merge, pick, rest } from './kp-api.mjs';
 import { enough, fileOf, table } from './kp-mirror.mjs';
 
 // two ids for one title: none; one id for two titles: neither
@@ -19,7 +19,9 @@ const ids = new Map([[603, 301]]);
 const answers = { 603: [999, 1], 20: [50, 1], 21: [301, 1], 22: [60, 1], 23: [60, 1], 24: [0, 1], 25: [0, 25] };
 assert.deepEqual([...merge(ids, answers)], [[603, 301], [20, 50]]);
 // never asked by popularity, then asked 30 days ago; known, found and lately asked ones are not asked
-assert.deepEqual(pick([[30, 2], [24, 50], [32, 9], [603, 100], [22, 50], [25, 50]], ids, answers, 31), [32, 30, 24]);
+assert.deepEqual(pick([[30, 2], [24, 50], [32, 9], [603, 100], [22, 50], [25, 50], [33, 1]], ids, answers, 31, 2), [32, 30, 24]);
+// the less popular: once each
+assert.deepEqual(rest([[24, 1], [32, 9], [33, 0.5], [34, 1], [603, 1]], ids, answers, 2), [34, 33]);
 
 const card = (id, tmdb, isSeries = false) => ({ id, isSeries, externalId: { tmdb } });
 assert.deepEqual(idsIn({ docs: [card(1, 10), card(2, 11), card(3, 11), card(4, 12, true), card(5, 99), { id: 6, isSeries: false }] }, [10, 11, 12, 13], false),
@@ -55,7 +57,7 @@ const run = (day) => {
   return r.stdout.match(/asked .+/g);
 };
 const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, 'out', f), 'utf8'));
-assert.deepEqual(run('1'), ['asked false 300001', 'asked true 300001']);
+assert.deepEqual(run('1'), ['asked false 300001', 'asked true 300001']); // refused: nothing more is asked
 assert.equal(read('m/' + fileOf(300001))[300001], 7);
 assert.equal(read('t/' + fileOf(300001))[300001], undefined);
 assert.equal(read('i/' + fileOf(300001))[300001], undefined);
@@ -63,7 +65,7 @@ assert.equal(read('i/001.json')[1], 1000001);
 assert.deepEqual([read('m/001.json')[1], read('t/001.json')[1]], [1000001, 2000001]);
 assert.deepEqual([read('m/005.json')[5], read('t/005.json')[5], read('i/005.json')[5]], [undefined, undefined, 9]); // one id for a film and a series: neither
 assert.equal(read('manifest.json').films, 200001);
-assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001']); // only what has no answer yet
+assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001', 'asked false 300003']); // only what has no answer yet, the popular first
 assert.equal(read('t/' + fileOf(300001))[300001], 8);
 assert.equal(read('m/' + fileOf(300001))[300001], undefined); // the same id given to both films: neither
 fs.rmSync(dir, { recursive: true });
