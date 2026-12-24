@@ -1,0 +1,51 @@
+# Daily: Wikidata's IMDb → Kinopoisk ids (tools/kp-mirror.mjs) on the orphan branch `kp-data`, served by GitHub Pages.
+# One forced commit a run: the history of a table would only grow the repository.
+name: Kinopoisk ids
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kp-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node tools/kp-mirror.test.mjs
+      - name: Fetch the published table
+        run: |
+          if git ls-remote --exit-code --heads origin kp-data >/dev/null; then
+            git fetch --depth 1 origin kp-data
+            git worktree add data FETCH_HEAD
+          else
+            mkdir data
+          fi
+      - run: node tools/kp-mirror.mjs data
+      - name: Publish to kp-data
+        run: |
+          cd data
+          if [ -e .git ] && git add -A && git diff --cached --quiet -- . ':(exclude)manifest.json'; then
+            echo "no changes: nothing published"
+            exit 0
+          fi
+          rm -f .git
+          touch .nojekyll
+          git init -q -b kp-data
+          git config user.name "kp-mirror"
+          git config user.email "kp-mirror@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Kinopoisk ids $(date -u +%F)"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push --force origin kp-data
