@@ -31,13 +31,12 @@ assert.throws(() => idsIn({ docs: [], hasNext: true }, [1], false));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kp-'));
 fs.writeFileSync(path.join(dir, 'net.mjs'), `
 import { gzipSync } from 'node:zlib';
-let csv = 'm,k\\r\\n';
-for (let i = 1; i <= 200001; i++) csv += i + ',' + (i + 1000000) + '\\r\\n';
+const csv = (plus) => 'm,k\\r\\n' + Array.from({ length: 200001 }, (_, i) => (i + 1) + ',' + (i === 4 ? 9 : i + 1 + plus) + '\\r\\n').join('');
 const day2 = process.env.DAY === '2';
 let films = 0;
 globalThis.fetch = async (u) => {
   u = new URL(u);
-  if (u.host === 'query.wikidata.org') return new Response(csv);
+  if (u.host === 'query.wikidata.org') return new Response(csv(u.search.includes('P4983') ? 2000000 : 1000000));
   if (u.pathname.includes('movie_ids')) {
     if (!films++) return new Response('', { status: 404 }); // today's is not out yet
     return new Response(gzipSync('{"id":300001,"popularity":9}\\n{"id":300003,"popularity":1}\\n' + (day2 ? '{"id":300002,"popularity":4}\\n' : '')));
@@ -61,6 +60,8 @@ assert.equal(read('m/' + fileOf(300001))[300001], 7);
 assert.equal(read('t/' + fileOf(300001))[300001], undefined);
 assert.equal(read('i/' + fileOf(300001))[300001], undefined);
 assert.equal(read('i/001.json')[1], 1000001);
+assert.deepEqual([read('m/001.json')[1], read('t/001.json')[1]], [1000001, 2000001]);
+assert.deepEqual([read('m/005.json')[5], read('t/005.json')[5], read('i/005.json')[5]], [undefined, undefined, 9]); // one id for a film and a series: neither
 assert.equal(read('manifest.json').films, 200001);
 assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001']); // only what has no answer yet
 assert.equal(read('t/' + fileOf(300001))[300001], 8);
