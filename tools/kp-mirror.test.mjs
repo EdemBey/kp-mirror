@@ -3,72 +3,67 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ask, idIn, merge, pick } from './kp-api.mjs';
-import { FILES, enough, fileOf, shards } from './kp-mirror.mjs';
+import { idsIn, merge, pick } from './kp-api.mjs';
+import { enough, fileOf, table } from './kp-mirror.mjs';
 
-const { files, titles } = shards('m,k\r\ntt0133093,301\r\ntt0133093,301\r\ntt0000005,7\r\ntt0000005,8\r\nnm0000001,9\r\ntt12343534,1381125\r\ntt99,unknown\r\ntt5370118,972251\r\ntt2030345,972251\r\n');
-assert.equal(files.size, FILES);
-assert.equal(titles, 2);
-assert.equal(fileOf('tt0133093'), 'i/997.json');
-assert.deepEqual(files.get(fileOf('tt0133093')), { 133093: 301 });
-assert.equal(files.get(fileOf('tt12343534'))[12343534], 1381125);
-assert.deepEqual(files.get(fileOf('tt0000005')), {}); // two ids for one title: none
-assert.deepEqual(files.get(fileOf('tt5370118')), {}); // one id for two titles: neither
-assert.ok(enough(253792, 253000) && enough(253792, 0));
-assert.ok(!enough(150000, 0) && !enough(210000, 253792));
+// two ids for one title: none; one id for two titles: neither
+assert.deepEqual([...table('m,k\r\ntt0133093,301\r\ntt0133093,301\r\ntt0000005,7\r\ntt0000005,8\r\nnm0000001,9\r\ntt12343534,1381125\r\ntt99,unknown\r\ntt5370118,972251\r\ntt2030345,972251\r\n')],
+  [[133093, 301], [12343534, 1381125]]);
+assert.deepEqual([...table('t,k\r\n603,301\r\n')], [[603, 301]]);
+assert.equal(fileOf(133093), '997.json');
+assert.equal(fileOf(1025), '001.json');
+assert.ok(enough(253792, 253000, 200000) && enough(253792, 0, 200000));
+assert.ok(!enough(150000, 0, 200000) && !enough(210000, 253792, 200000));
 
-const at = (n) => files.get(fileOf('tt' + n))[n];
-const answers = { 133093: [999, 1], 20: [50, 1], 21: [301, 1], 22: [60, 1], 23: [60, 1], 24: [0, 1], 25: [0, 25] };
-assert.equal(merge(files, answers), 1);
-assert.deepEqual([133093, 20, 21, 22, 23, 24].map(at), [301, 50, undefined, undefined, undefined, undefined]);
-assert.equal(merge(files, answers), 0); // again: nothing new, nothing lost
-assert.equal(at(20), 50);
-// never asked and popular, asked 30 days ago, then the less known; known, found and lately asked ones are not asked
-assert.deepEqual(pick([[30, 200], [24, 5000], [31, 2000], [32, 9000], [133093, 1e6], [22, 5000], [25, 5000]], files, answers, 31, 9), [32, 31, 24, 30]);
-assert.deepEqual(pick([[31, 2000], [32, 9000]], files, answers, 31, 1), [32]);
-assert.equal(idIn({ items: [{ imdbId: 'tt0133093', kinopoiskId: 301 }, { imdbId: null, kinopoiskId: 5 }] }, 133093), 301);
-assert.equal(idIn({ items: [{ imdbId: 'tt0133093', kinopoiskId: 1 }, { imdbId: 'tt0133093', kinopoiskId: 2 }] }, 133093), 0);
-assert.equal(idIn({ items: [] }, 133093), 0);
-assert.throws(() => idIn({ message: 'x' }, 133093));
+const ids = new Map([[603, 301]]);
+const answers = { 603: [999, 1], 20: [50, 1], 21: [301, 1], 22: [60, 1], 23: [60, 1], 24: [0, 1], 25: [0, 25] };
+assert.deepEqual([...merge(ids, answers)], [[603, 301], [20, 50]]);
+// never asked by popularity, then asked 30 days ago; known, found and lately asked ones are not asked
+assert.deepEqual(pick([[30, 2], [24, 50], [32, 9], [603, 100], [22, 50], [25, 50]], ids, answers, 31), [32, 30, 24]);
 
-// the quota ends at the second request: the first answer is kept, the rest is not asked
-const real = globalThis.fetch;
-const urls = [];
-globalThis.fetch = async (u) => {
-  urls.push(u.split('=')[1]);
-  return urls.length > 1 ? new Response('', { status: 402 }) : Response.json({ items: [{ imdbId: 'tt0000040', kinopoiskId: 70 }] });
-};
-const got = {};
-assert.equal(await ask([40, 41, 42], got, 31, 'k'), 1);
-globalThis.fetch = real;
-assert.deepEqual([urls, got], [['tt0000040', 'tt0000041'], { 40: [70, 31] }]);
+const card = (id, tmdb, isSeries = false) => ({ id, isSeries, externalId: { tmdb } });
+assert.deepEqual(idsIn({ docs: [card(1, 10), card(2, 11), card(3, 11), card(4, 12, true), card(5, 99), { id: 6, isSeries: false }] }, [10, 11, 12, 13], false),
+  { 10: 1, 11: 0, 12: 0, 13: 0 });
+assert.throws(() => idsIn({ message: 'x' }, [1], false));
+assert.throws(() => idsIn({ docs: [], hasNext: true }, [1], false));
 
-// the whole run as the workflow starts it, the network stubbed; the second day asks for the new title only
+// the whole run as the workflow starts it, the network stubbed
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kp-'));
 fs.writeFileSync(path.join(dir, 'net.mjs'), `
 import { gzipSync } from 'node:zlib';
 let csv = 'm,k\\r\\n';
-for (let i = 1; i <= 200001; i++) csv += 'tt' + i + ',' + (i + 1000000) + '\\r\\n';
-const day = process.env.DAY;
+for (let i = 1; i <= 200001; i++) csv += i + ',' + (i + 1000000) + '\\r\\n';
+const day2 = process.env.DAY === '2';
+let films = 0;
 globalThis.fetch = async (u) => {
-  u = String(u);
-  if (u.includes('wikidata')) return new Response(csv);
-  if (u.includes('title.ratings')) return new Response(gzipSync('id\\tr\\tv\\ntt0300001\\t9\\t5000\\n' + (day === '2' ? 'tt0300002\\t9\\t4000\\n' : '')));
-  if (u.includes('title.basics')) return new Response(gzipSync('id\\tk\\ntt0300001\\tmovie\\ntt0300002\\ttvSeries\\n'));
-  console.log('asked ' + u.split('=')[1]);
-  return Response.json({ items: [{ imdbId: u.split('=')[1], kinopoiskId: 7 }] });
+  u = new URL(u);
+  if (u.host === 'query.wikidata.org') return new Response(csv);
+  if (u.pathname.includes('movie_ids')) {
+    if (!films++) return new Response('', { status: 404 }); // today's is not out yet
+    return new Response(gzipSync('{"id":300001,"popularity":9}\\n{"id":300003,"popularity":1}\\n' + (day2 ? '{"id":300002,"popularity":4}\\n' : '')));
+  }
+  if (u.pathname.includes('tv_series_ids')) return new Response(gzipSync('{"id":300001,"popularity":9}\\n'));
+  const series = u.searchParams.get('isSeries') === 'true';
+  const asked = u.searchParams.getAll('externalId.tmdb').map(Number);
+  console.log('asked ' + series + ' ' + asked);
+  if (series && !day2) return new Response('', { status: 403 }); // the quota is over
+  return Response.json({ docs: asked.map((tmdb) => ({ id: series ? 8 : 7, isSeries: series, externalId: { tmdb } })), hasNext: false });
 };`);
-const run = (day) => spawnSync(process.execPath, ['--import', path.join(dir, 'net.mjs'), 'tools/kp-mirror.mjs', path.join(dir, 'out')],
-  { encoding: 'utf8', env: { ...process.env, KP_API_KEY: 'k', DAY: day } });
+const run = (day) => {
+  const r = spawnSync(process.execPath, ['--import', path.join(dir, 'net.mjs'), 'tools/kp-mirror.mjs', path.join(dir, 'out')],
+    { encoding: 'utf8', env: { ...process.env, POISKKINO_KEY: 'k', DAY: day } });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.match(/asked .+/g);
+};
 const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, 'out', f), 'utf8'));
-const first = run('1');
-assert.equal(first.status, 0, first.stderr);
-assert.equal(read(fileOf('tt0300001'))[300001], 7);
-assert.equal(read('manifest.json').titles, 200002);
-const second = run('2');
-assert.equal(second.status, 0, second.stderr);
-assert.deepEqual(second.stdout.match(/asked tt\d+/g), ['asked tt0300002']);
-assert.equal(read(fileOf('tt0300001'))[300001], undefined); // the same id given to both: neither, the very same day
-assert.equal(read(fileOf('tt0300002'))[300002], undefined);
+assert.deepEqual(run('1'), ['asked false 300001', 'asked true 300001']);
+assert.equal(read('m/' + fileOf(300001))[300001], 7);
+assert.equal(read('t/' + fileOf(300001))[300001], undefined);
+assert.equal(read('i/' + fileOf(300001))[300001], undefined);
+assert.equal(read('i/001.json')[1], 1000001);
+assert.equal(read('manifest.json').films, 200001);
+assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001']); // only what has no answer yet
+assert.equal(read('t/' + fileOf(300001))[300001], 8);
+assert.equal(read('m/' + fileOf(300001))[300001], undefined); // the same id given to both films: neither
 fs.rmSync(dir, { recursive: true });
 console.log('kp-mirror ok');

@@ -1,4 +1,5 @@
-# Daily: Wikidata's IMDb → Kinopoisk ids and a day's worth of Kinopoisk's unofficial API (tools/kp-mirror.mjs) on the orphan branch `kp-data`, served by GitHub Pages.
+# Daily: Kinopoisk ids by TMDB and IMDb id from Wikidata and poiskkino.dev (tools/kp-mirror.mjs) on the orphan branch `kp-data`,
+# served by GitHub Pages.
 # One forced commit a run: the history of a table would only grow the repository.
 name: Kinopoisk ids
 
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   mirror:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,7 +38,7 @@ jobs:
           fi
       - run: node tools/kp-mirror.mjs data
         env:
-          KP_API_KEY: ${{ secrets.KP_API_KEY }} # 500 requests a day
+          POISKKINO_KEY: ${{ secrets.POISKKINO_KEY }} # 200 requests a day
       - name: Publish to kp-data
         run: |
           cd data
