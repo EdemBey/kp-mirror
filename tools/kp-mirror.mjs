@@ -67,8 +67,11 @@ async function main(out) {
     ids[t.dir] = await wikidata(t, before[t.name] || 0);
     manifest[t.name] = ids[t.dir].size;
   }
-  // one Kinopoisk id for the film and the series of one TMDB number: Wikidata has it wrong for one of them, neither stays
-  for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); }
+  // one Kinopoisk id for the film and the series of one TMDB number: Wikidata has it wrong for one of them, neither stays, nor
+  // the title that has it by its IMDb id
+  const mixed = new Set();
+  const unmix = () => { for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); mixed.add(kp); } };
+  unmix();
   let left = 190; // requests; the free key has 200 a day
   const tmdb = TABLES.filter((t) => t.list);
   for (const { dir } of tmdb) answers[dir] ||= {};
@@ -76,7 +79,14 @@ async function main(out) {
     try {
       const titles = {};
       for (const { dir, list } of tmdb) titles[dir] = await tmdbTitles(list);
-      const send = async (dir, numbers, limit) => { left -= await ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, limit); };
+      const send = async (dir, numbers, limit) => {
+        try {
+          left -= await ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, limit);
+        } catch (e) { // refused (quota, key): nothing more today; anything else must not stop the other queues
+          console.log(`::warning::${dir}: ${e.message}`);
+          left = /status (401|403|429)/.test(e.message) ? 0 : left - 3;
+        }
+      };
       for (const { dir, popular } of tmdb) await send(dir, pick(titles[dir], ids[dir], answers[dir], today, popular), left);
       // the million others in about a month: the series, five times fewer, get half of a day until they are done
       const [m, t] = tmdb;
@@ -88,6 +98,8 @@ async function main(out) {
     ids[dir] = merge(ids[dir], answers[dir]);
     console.log(dir, Object.keys(answers[dir]).length, 'answered so far');
   }
+  unmix(); // the API's answers bring more of them
+  for (const [n, kp] of ids.i) if (mixed.has(kp)) ids.i.delete(n);
   for (const { dir, name } of TABLES) {
     const files = Array.from({ length: FILES }, () => ({}));
     for (const [n, kp] of ids[dir]) files[n % FILES][n] = kp;

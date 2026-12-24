@@ -34,7 +34,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kp-'));
 fs.writeFileSync(path.join(dir, 'net.mjs'), `
 import { gzipSync } from 'node:zlib';
 const csv = (plus) => 'm,k\\r\\n' + Array.from({ length: 200001 }, (_, i) => (i + 1) + ',' + (i === 4 ? 9 : i + 1 + plus) + '\\r\\n').join('');
-const day2 = process.env.DAY === '2';
+const day2 = process.env.DAY !== '1';
 let films = 0;
 globalThis.fetch = async (u) => {
   u = new URL(u);
@@ -47,6 +47,7 @@ globalThis.fetch = async (u) => {
   const series = u.searchParams.get('isSeries') === 'true';
   const asked = u.searchParams.getAll('externalId.tmdb').map(Number);
   console.log('asked ' + series + ' ' + asked);
+  if (series && process.env.DAY === '3') return new Response('', { status: 500 });
   if (series && !day2) return new Response('', { status: 403 }); // the quota is over
   return Response.json({ docs: asked.map((tmdb) => ({ id: series ? 8 : 7, isSeries: series, externalId: { tmdb } })), hasNext: false });
 };`);
@@ -63,10 +64,13 @@ assert.equal(read('t/' + fileOf(300001))[300001], undefined);
 assert.equal(read('i/' + fileOf(300001))[300001], undefined);
 assert.equal(read('i/001.json')[1], 1000001);
 assert.deepEqual([read('m/001.json')[1], read('t/001.json')[1]], [1000001, 2000001]);
-assert.deepEqual([read('m/005.json')[5], read('t/005.json')[5], read('i/005.json')[5]], [undefined, undefined, 9]); // one id for a film and a series: neither
+assert.deepEqual([read('m/005.json')[5], read('t/005.json')[5], read('i/005.json')[5]], [undefined, undefined, undefined]); // one id for a film and a series: none of them
 assert.equal(read('manifest.json').films, 200001);
 assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001', 'asked false 300003']); // only what has no answer yet, the popular first
 assert.equal(read('t/' + fileOf(300001))[300001], 8);
 assert.equal(read('m/' + fileOf(300001))[300001], undefined); // the same id given to both films: neither
+// the series fail, the films are asked all the same
+fs.rmSync(path.join(dir, 'out/api.json'));
+assert.deepEqual(run('3'), ['asked false 300001,300002', 'asked true 300001', 'asked false 300003']);
 fs.rmSync(dir, { recursive: true });
 console.log('kp-mirror ok');
