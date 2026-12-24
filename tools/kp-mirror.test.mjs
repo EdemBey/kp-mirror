@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { idsIn, merge, pick, rest } from './kp-api.mjs';
+import { check, drop, sameTitle } from './kp-check.mjs';
 import { enough, fileOf, table } from './kp-mirror.mjs';
 
 // two ids for one title: none; one id for two titles: neither
@@ -29,6 +30,54 @@ assert.deepEqual(idsIn({ docs: [card(1, 10), card(2, 11), card(3, 11), card(4, 1
 assert.throws(() => idsIn({ message: 'x' }, [1], false));
 assert.throws(() => idsIn({ docs: [], hasNext: true }, [1], false));
 
+// is the card TMDB's title? By the TMDB number at once; else by IMDb's; else by name and year; else no
+const film = (externalId, more = {}) => ({ id: 1, isSeries: false, externalId, name: 'Ёлки', year: 2010, ...more });
+let looked = 0;
+const says = (t) => async () => { looked++; return t; };
+const same = (c, t, imdb = 0) => sameTitle(c, 'm', 5, imdb, says(t));
+const elki = { imdb: 77, names: ['Елки!', null], year: 2011 };
+assert.equal(await same(film({ tmdb: 5 }), null), true);
+assert.equal(looked, 0);
+assert.equal(await same(film({ tmdb: 5, imdb: 'tt0000078' }), elki, 77), false); // Wikidata's IMDb id is another: TMDB decides
+assert.equal(await same(film({ tmdb: 5 }, { isSeries: true }), elki), false); // the series numbered 5
+assert.equal(await same(film({ tmdb: 6, imdb: 'tt0000077' }), elki), true);
+assert.equal(await same(film({ imdb: 'tt0000078' }), elki), false); // the same name, another film
+assert.equal(await same(film({}), elki), true);
+assert.equal(await same(film({}, { year: 2013 }), elki), false);
+assert.equal(await same(film({}, { year: null }), elki), false);
+assert.equal(await same(film({ tmdb: 6 }), elki), false);
+assert.equal(await same(film({}, { name: 'Дюна' }), elki), false);
+assert.equal(await same(film({}), null), false);
+assert.equal(await same(undefined, elki), false);
+
+// the whole check: 1 right, 2 another film's, 3 TMDB silent, 4 known already
+const real = globalThis.fetch;
+const wd = () => ({ i: new Map([[11, 1], [12, 2], [13, 3], [15, 5]]), m: new Map([[21, 1], [22, 2], [23, 3], [24, 4]]), t: new Map() });
+const verdicts = { i: {}, m: { 24: [4, 1] }, t: {} };
+let kps;
+globalThis.fetch = async (u) => {
+  kps = new URL(u).searchParams.getAll('id').map(Number);
+  return Response.json({ docs: [film({ tmdb: 21, imdb: 'tt11' }), film({ imdb: 'tt99' }, { id: 2 }), film({}, { id: 3 }), film({ imdb: 'tt15' }, { id: 5 })], hasNext: false });
+};
+const tmdb = async (dir, n) => { if (n === 23) throw new Error('tmdb 500'); return { imdb: 12, names: [], year: 0 }; };
+assert.equal(await check(wd(), verdicts, (dir, n) => n, 'k', 9, tmdb), 1);
+assert.deepEqual(kps, [3, 2, 1, 5]);
+assert.deepEqual(verdicts, { i: { 11: [1, 1], 12: [2, 0], 15: [5, 1] }, m: { 21: [1, 1], 22: [2, 0], 24: [4, 1] }, t: {} });
+const left = wd();
+left.m.set(22, 7); // Wikidata was corrected since: to be looked at anew, not dropped
+drop(left, verdicts);
+assert.deepEqual([[...left.i.keys()], [...left.m.keys()]], [[11, 13, 15], [21, 22, 23, 24]]);
+// an answer with hardly any cards is the API's fault: nothing is written down
+globalThis.fetch = async () => Response.json({ docs: [], hasNext: false });
+const empty = { i: {}, m: {}, t: {} };
+await check(wd(), empty, () => 0, 'k', 9, tmdb);
+assert.deepEqual(empty, { i: {}, m: {}, t: {} });
+globalThis.fetch = real;
+
+const fixes = JSON.parse(fs.readFileSync(new URL('../fixes.json', import.meta.url), 'utf8'));
+assert.deepEqual(Object.keys(fixes).sort(), ['i', 'm', 't']);
+for (const t of Object.values(fixes)) for (const [n, kp] of Object.entries(t)) assert.ok(/^[1-9]\d*$/.test(n) && Number.isInteger(kp) && kp >= 0, n);
+
 // the whole run as the workflow starts it, the network stubbed
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kp-'));
 fs.writeFileSync(path.join(dir, 'net.mjs'), `
@@ -36,6 +85,8 @@ import { gzipSync } from 'node:zlib';
 const csv = (plus) => 'm,k\\r\\n' + Array.from({ length: 200001 }, (_, i) => (i + 1) + ',' + (i === 4 ? 9 : i + 1 + plus) + '\\r\\n').join('');
 const day2 = process.env.DAY !== '1';
 let films = 0;
+const wait = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms, ...a) => wait(f, ms === 300 ? 0 : ms, ...a); // the pause between requests
 globalThis.fetch = async (u) => {
   u = new URL(u);
   if (u.host === 'query.wikidata.org') return new Response(csv(u.search.includes('P4983') ? 2000000 : 1000000));
@@ -44,6 +95,11 @@ globalThis.fetch = async (u) => {
     return new Response(gzipSync('{"id":300001,"popularity":9}\\n{"id":300003,"popularity":1}\\n' + (day2 ? '{"id":300002,"popularity":4}\\n' : '')));
   }
   if (u.pathname.includes('tv_series_ids')) return new Response(gzipSync('{"id":300001,"popularity":9}\\n'));
+  if (u.searchParams.has('id')) { // the check: every card is the film it is said to be, but 1000002
+    if (process.env.DAY !== '2') return new Response('', { status: 500 });
+    return Response.json({ docs: u.searchParams.getAll('id').map((kp) => ({ id: +kp, isSeries: false, externalId: { tmdb: kp === '1000002' ? 1 : kp - 1000000 } })), hasNext: false });
+  }
+  if (u.host === 'api.themoviedb.org') return new Response('', { status: 404 });
   const series = u.searchParams.get('isSeries') === 'true';
   const asked = u.searchParams.getAll('externalId.tmdb').map(Number);
   console.log('asked ' + series + ' ' + asked);
@@ -66,7 +122,8 @@ assert.equal(read('i/001.json')[1], 1000001);
 assert.deepEqual([read('m/001.json')[1], read('t/001.json')[1]], [1000001, 2000001]);
 assert.deepEqual([read('m/005.json')[5], read('t/005.json')[5], read('i/005.json')[5]], [undefined, undefined, undefined]); // one id for a film and a series: none of them
 assert.equal(read('manifest.json').films, 200001);
-assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001', 'asked false 300003']); // only what has no answer yet, the popular first
+assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001']); // only what has no answer yet; the check takes the rest of the day
+assert.deepEqual([read('m/002.json')[2], read('i/002.json')[2], read('m/003.json')[3]], [undefined, undefined, 1000003]); // not confirmed: out
 assert.equal(read('t/' + fileOf(300001))[300001], 8);
 assert.equal(read('m/' + fileOf(300001))[300001], undefined); // the same id given to both films: neither
 // the series fail, the films are asked all the same
