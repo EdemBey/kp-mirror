@@ -1,12 +1,13 @@
 // The Kinopoisk ids of every title Wikidata knows by its TMDB or IMDb id and, with POISKKINO_KEY set, of the TMDB titles it does
-// not (kp-api.mjs), as small JSON files for GitHub Pages:
+// not (kp-api.mjs), Wikidata's own checked (kp-check.mjs), as small JSON files for GitHub Pages:
 //   node tools/kp-mirror.mjs <out folder>
 // m/NNN.json: films by TMDB id, t/NNN.json: series by TMDB id (TMDB numbers them apart), i/NNN.json: both by IMDb id. NNN = the
 // number % 1024: i/997.json {"133093": 301} (tt0133093 → 301). manifest.json: when, how many Wikidata gave.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ask, merge, pick, rest, tmdbTitles } from './kp-api.mjs';
+import { ask, merge, pick, refused, rest, tmdbTitles } from './kp-api.mjs';
+import { check, drop } from './kp-check.mjs';
 
 export const FILES = 1024;
 export const fileOf = (n) => String(n % FILES).padStart(3, '0') + '.json';
@@ -56,10 +57,14 @@ async function wikidata({ name, prop, least }, before) {
 }
 
 async function main(out) {
+  // what people found wrong, by hand: {"t": {"TMDB number": Kinopoisk id, or 0 for none}}. The apps go on to i by the
+  // IMDb number when m or t has none: a wrong id there is to be put right too
+  const fixes = JSON.parse(fs.readFileSync(new URL('../fixes.json', import.meta.url), 'utf8'));
   // a broken file stops the run: the answers are not to be started over
   const read = (f) => fs.existsSync(path.join(out, f)) ? JSON.parse(fs.readFileSync(path.join(out, f), 'utf8')) : {};
   const before = read('manifest.json');
   const answers = read('api.json');
+  const verdicts = { i: {}, m: {}, t: {}, ...read('checked.json') };
   const manifest = { generatedAt: Math.floor(Date.now() / 1000) };
   const today = Math.floor(Date.now() / 86400000);
   const ids = {};
@@ -67,11 +72,7 @@ async function main(out) {
     ids[t.dir] = await wikidata(t, before[t.name] || 0);
     manifest[t.name] = ids[t.dir].size;
   }
-  // one Kinopoisk id for the film and the series of one TMDB number: Wikidata has it wrong for one of them, neither stays, nor
-  // the title that has it by its IMDb id
-  const mixed = new Set();
-  const unmix = () => { for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); mixed.add(kp); } };
-  unmix();
+  drop(ids, verdicts);
   let left = 190; // requests; the free key has 200 a day
   const tmdb = TABLES.filter((t) => t.list);
   for (const { dir } of tmdb) answers[dir] ||= {};
@@ -79,15 +80,21 @@ async function main(out) {
     try {
       const titles = {};
       for (const { dir, list } of tmdb) titles[dir] = await tmdbTitles(list);
-      const send = async (dir, numbers, limit) => {
+      const spend = async (what, run) => {
         try {
-          left -= await ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, limit);
+          left -= await run();
         } catch (e) { // refused (quota, key): nothing more today; anything else must not stop the other queues
-          console.log(`::warning::${dir}: ${e.message}`);
-          left = /status (401|403|429)/.test(e.message) ? 0 : left - 3;
+          console.log(`::warning::${what}: ${e.message}`);
+          left = refused(e) ? 0 : left - 3;
         }
       };
+      const send = (dir, numbers, limit) => spend(dir, () => ask(numbers, dir === 't', answers[dir], today, process.env.POISKKINO_KEY, limit));
       for (const { dir, popular } of tmdb) await send(dir, pick(titles[dir], ids[dir], answers[dir], today, popular), left);
+      // then whether Wikidata's ids are right, the popular titles' first
+      const rank = {};
+      for (const { dir, popular } of tmdb) rank[dir] = new Map(titles[dir].map(([n, p]) => [n, p >= popular ? 1e6 + p : p]));
+      await spend('check', () => check(ids, verdicts, (dir, n) => rank[dir].get(n) || 0, process.env.POISKKINO_KEY, left));
+      drop(ids, verdicts);
       // the million others in about a month: the series, five times fewer, get half of a day until they are done
       const [m, t] = tmdb;
       await send('t', rest(titles.t, ids.t, answers.t, t.popular), Math.ceil(left / 2));
@@ -98,9 +105,16 @@ async function main(out) {
     ids[dir] = merge(ids[dir], answers[dir]);
     console.log(dir, Object.keys(answers[dir]).length, 'answered so far');
   }
-  unmix(); // the API's answers bring more of them
+  drop(ids, verdicts); // the API gives some of the refused ids again
+  // one Kinopoisk id for the film and the series of one TMDB number, not checked yet: wrong for one of them, neither stays, nor
+  // the title that has it by its IMDb id
+  const mixed = new Set();
+  for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); mixed.add(kp); }
   for (const [n, kp] of ids.i) if (mixed.has(kp)) ids.i.delete(n);
   for (const { dir, name } of TABLES) {
+    for (const [n, kp] of Object.entries(fixes[dir])) kp ? ids[dir].set(+n, kp) : ids[dir].delete(+n);
+    const all = Object.values(verdicts[dir]);
+    console.log(name, all.length, 'checked,', all.filter((v) => !v[1]).length, 'of them not confirmed');
     const files = Array.from({ length: FILES }, () => ({}));
     for (const [n, kp] of ids[dir]) files[n % FILES][n] = kp;
     fs.mkdirSync(path.join(out, dir), { recursive: true });
@@ -108,6 +122,7 @@ async function main(out) {
     console.log(name, manifest[name], 'from wikidata,', ids[dir].size, 'in all');
   }
   fs.writeFileSync(path.join(out, 'api.json'), JSON.stringify(answers));
+  fs.writeFileSync(path.join(out, 'checked.json'), JSON.stringify(verdicts));
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest));
 }
 

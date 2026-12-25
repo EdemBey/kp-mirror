@@ -53,27 +53,45 @@ export async function tmdbTitles(name) {
   throw new Error(`no tmdb list ${name}`);
 }
 
-// Fills answers in place, at most `limit` requests and five minutes (the job has a limit); how many it made. Throws at a refusal (quota, key) and at the third failure
-// in a row; what was found is kept.
-export async function ask(numbers, series, answers, today, key, limit) {
-  const end = Date.now() + 5 * 60000;
+// The API's cards for one query, all of them.
+async function cards(fields, params, key) {
+  const q = new URLSearchParams([['limit', 250], ...fields.map((f) => ['selectFields', f]), ...params]);
+  // the address for servers outside Russia
+  const r = await fetch('https://eu-api.poiskkino.dev/v1.5/movie?' + q, { headers: { 'X-API-KEY': key }, signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw new Error('status ' + r.status);
+  return r.json();
+}
+
+// Refused: the quota is over or the key is not good.
+export const refused = (e) => /^status (401|403|429)$/.test(e.message);
+
+// Runs `each` on 240 items at a time, one request each: at most `limit` of them and so many minutes (the job has a limit); how many
+// it made. Throws at a refusal and at the third failure in a row; what was done is kept.
+export async function batches(items, limit, minutes, each) {
+  const end = Date.now() + minutes * 60000;
   let made = 0, failed = 0;
-  for (let i = 0; i < numbers.length && made < limit && Date.now() < end; i += BATCH) {
-    const batch = numbers.slice(i, i + BATCH);
-    const q = new URLSearchParams([['limit', 250], ['isSeries', series], ...['id', 'externalId', 'isSeries'].map((f) => ['selectFields', f]),
-      ...batch.map((n) => ['externalId.tmdb', n])]);
+  for (let i = 0; i < items.length && made < limit && Date.now() < end; i += BATCH) {
     made++;
     try {
-      // the address for servers outside Russia
-      const r = await fetch('https://eu-api.poiskkino.dev/v1.5/movie?' + q, { headers: { 'X-API-KEY': key }, signal: AbortSignal.timeout(30000) });
-      if ([401, 403, 429].includes(r.status)) failed = 3;
-      if (!r.ok) throw new Error('status ' + r.status);
-      for (const [n, kp] of Object.entries(idsIn(await r.json(), batch, series))) answers[n] = [kp, today];
+      await each(items.slice(i, i + BATCH));
       failed = 0;
     } catch (e) {
-      if (++failed >= 3) throw e;
+      if (refused(e) || ++failed >= 3) throw e;
     }
     await new Promise((r) => setTimeout(r, 300)); // it allows 5 a second
   }
   return made;
+}
+
+// Fills answers in place.
+export const ask = (numbers, series, answers, today, key, limit) => batches(numbers, limit, 5, async (batch) => {
+  const json = await cards(['id', 'externalId', 'isSeries'], [['isSeries', series], ...batch.map((n) => ['externalId.tmdb', n])], key);
+  for (const [n, kp] of Object.entries(idsIn(json, batch, series))) answers[n] = [kp, today];
+});
+
+// The cards of these Kinopoisk ids: Map of id → card.
+export async function cardsOf(kps, key) {
+  const json = await cards(['id', 'externalId', 'isSeries', 'name', 'enName', 'alternativeName', 'names', 'year'], kps.map((kp) => ['id', kp]), key);
+  if (!Array.isArray(json?.docs) || json.hasNext) throw new Error('not a whole list in the answer');
+  return new Map(json.docs.map((c) => [c.id, c]));
 }
