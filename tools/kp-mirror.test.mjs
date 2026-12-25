@@ -67,11 +67,18 @@ const left = wd();
 left.m.set(22, 7); // Wikidata was corrected since: to be looked at anew, not dropped
 drop(left, verdicts);
 assert.deepEqual([[...left.i.keys()], [...left.m.keys()]], [[11, 13, 15], [21, 22, 23, 24]]);
-// an answer with hardly any cards is the API's fault: nothing is written down
-globalThis.fetch = async () => Response.json({ docs: [], hasNext: false });
-const empty = { i: {}, m: {}, t: {} };
-await check(wd(), empty, () => 0, 'k', 9, tmdb);
-assert.deepEqual(empty, { i: {}, m: {}, t: {} });
+// many ids: half of the cards missing, or cards without their numbers, are the API's fault: nothing is written down
+const many = { i: new Map(), m: new Map(Array.from({ length: 100 }, (_, i) => [i + 1, i + 1])), t: new Map() };
+const reply = (docs) => { globalThis.fetch = async () => Response.json({ docs, hasNext: false }); };
+const right = [...many.m.keys()].map((n) => film({ tmdb: n }, { id: n }));
+const nothing = { i: {}, m: {}, t: {} };
+const run1 = async (title) => { const v = { i: {}, m: {}, t: {} }; await check(many, v, () => 0, 'k', 9, title); return v; };
+for (const docs of [right.slice(0, 55), right.map((c) => ({ id: c.id, name: c.name })), []]) { reply(docs); assert.deepEqual(await run1(tmdb), nothing); }
+reply(right.slice(0, 90));
+assert.deepEqual(Object.values((await run1(tmdb)).m).filter((v) => !v[1]).length, 10);
+// TMDB silent about many: what needs it not is kept, and it counts as a failure
+reply([...right.slice(0, 60), ...right.slice(60).map((c) => ({ ...c, externalId: {} }))]);
+assert.equal(Object.keys((await run1(async () => { throw new Error('tmdb 401'); })).m).length, 60);
 globalThis.fetch = real;
 
 const fixes = JSON.parse(fs.readFileSync(new URL('../fixes.json', import.meta.url), 'utf8'));
@@ -97,7 +104,7 @@ globalThis.fetch = async (u) => {
   if (u.pathname.includes('tv_series_ids')) return new Response(gzipSync('{"id":300001,"popularity":9}\\n'));
   if (u.searchParams.has('id')) { // the check: every card is the film it is said to be, but 1000002
     if (process.env.DAY !== '2') return new Response('', { status: 500 });
-    return Response.json({ docs: u.searchParams.getAll('id').map((kp) => ({ id: +kp, isSeries: false, externalId: { tmdb: kp === '1000002' ? 1 : kp - 1000000 } })), hasNext: false });
+    return Response.json({ docs: u.searchParams.getAll('id').map((kp) => ({ id: +kp, isSeries: kp > 2000000, externalId: { tmdb: kp === '1000002' ? 1 : kp % 1000000 } })), hasNext: false });
   }
   if (u.host === 'api.themoviedb.org') return new Response('', { status: 404 });
   const series = u.searchParams.get('isSeries') === 'true';
@@ -126,6 +133,12 @@ assert.deepEqual(run('2'), ['asked false 300002', 'asked true 300001']); // only
 assert.deepEqual([read('m/002.json')[2], read('i/002.json')[2], read('m/003.json')[3]], [undefined, undefined, 1000003]); // not confirmed: out
 assert.equal(read('t/' + fileOf(300001))[300001], 8);
 assert.equal(read('m/' + fileOf(300001))[300001], undefined); // the same id given to both films: neither
+// an id refused by the check does not come back with the API's answer
+const kept = read('api.json');
+kept.m[2] = [1000002, 1];
+fs.writeFileSync(path.join(dir, 'out/api.json'), JSON.stringify(kept));
+run('2');
+assert.equal(read('m/002.json')[2], undefined);
 // the series fail, the films are asked all the same
 fs.rmSync(path.join(dir, 'out/api.json'));
 assert.deepEqual(run('3'), ['asked false 300001,300002', 'asked true 300001', 'asked false 300003']);

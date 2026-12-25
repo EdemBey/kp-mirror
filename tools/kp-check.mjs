@@ -53,21 +53,28 @@ export async function check(ids, verdicts, rank, key, limit, title = tmdbTitle) 
   const open = (dir, n, kp) => n && verdicts[dir][n]?.[0] !== kp;
   const queue = [...all].filter(([kp, c]) => ['i', 'm', 't'].some((dir) => open(dir, c[dir], kp)))
     .map(([kp, c]) => [kp, Math.max(c.m ? rank('m', c.m) : -1, c.t ? rank('t', c.t) : -1)]).sort((a, b) => b[1] - a[1]).map(([kp]) => kp);
+  // → what is known of one id: [dir, number, right?]…; silent: TMDB did not answer, another day
   const one = async (kp, card) => {
     const c = all.get(kp);
-    let known = true, same = false;
+    const found = [];
+    let silent = false;
     for (const dir of ['m', 't']) if (c[dir]) {
-      try {
-        const yes = await sameTitle(card, dir, c[dir], c.i || 0, title);
-        verdicts[dir][c[dir]] = [kp, +yes];
-        same ||= yes;
-      } catch { known = false; } // TMDB did not answer: another day
+      try { found.push([dir, c[dir], await sameTitle(card, dir, c[dir], c.i || 0, title)]); } catch { silent = true; }
     }
     const imdb = num(card?.externalId?.imdb);
-    if (c.i && (imdb || known)) verdicts.i[c.i] = [kp, +(imdb ? imdb === c.i : same)];
+    if (c.i && (imdb || !silent)) found.push(['i', c.i, imdb ? imdb === c.i : found.some(([, , yes]) => yes)]);
+    return { kp, found, silent };
   };
-  return batches(queue, limit, 10, async (batch) => {
+  return batches(queue, limit, 20, async (batch) => {
     const cards = await cardsOf(batch, key);
-    for (let i = 0; i < batch.length; i += 10) await Promise.all(batch.slice(i, i + 10).map((kp) => one(kp, cards.get(kp))));
+    const got = [];
+    for (let i = 0; i < batch.length; i += 10) got.push(...await Promise.all(batch.slice(i, i + 10).map((kp) => one(kp, cards.get(kp)))));
+    const known = got.filter((g) => g.found.length), right = known.filter((g) => g.found.some(([, , yes]) => yes));
+    // nearly all of Wikidata's ids are right (97 % of 240 looked at by hand): many wrong at once is a fault of the API or a
+    // change in it, and a verdict is for good
+    if (known.length >= 50 && right.length < known.length * 0.7) throw new Error(`only ${right.length} of ${known.length} ids confirmed: not believed`);
+    for (const { kp, found } of known) for (const [dir, n, yes] of found) verdicts[dir][n] = [kp, +yes];
+    const silent = got.filter((g) => g.silent).length;
+    if (silent > batch.length / 4) throw new Error(`tmdb did not answer about ${silent} of ${batch.length}`); // else a day's quota for nothing
   });
 }

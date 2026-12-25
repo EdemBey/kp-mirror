@@ -93,7 +93,5 @@ export const ask = (numbers, series, answers, today, key, limit) => batches(numb
 export async function cardsOf(kps, key) {
   const json = await cards(['id', 'externalId', 'isSeries', 'name', 'enName', 'alternativeName', 'names', 'year'], kps.map((kp) => ['id', kp]), key);
   if (!Array.isArray(json?.docs) || json.hasNext) throw new Error('not a whole list in the answer');
-  // Kinopoisk ids it does not know are few: many of them missing is a fault of its own, not to be written down
-  if (json.docs.length < kps.length / 2) throw new Error(`${json.docs.length} cards for ${kps.length} ids`);
   return new Map(json.docs.map((c) => [c.id, c]));
 }

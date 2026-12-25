@@ -57,6 +57,9 @@ async function wikidata({ name, prop, least }, before) {
 }
 
 async function main(out) {
+  // what people found wrong, by hand: {"t": {"TMDB number": Kinopoisk id, or 0 for none}}. The apps go on to i by the
+  // IMDb number when m or t has none: a wrong id there is to be put right too
+  const fixes = JSON.parse(fs.readFileSync(new URL('../fixes.json', import.meta.url), 'utf8'));
   // a broken file stops the run: the answers are not to be started over
   const read = (f) => fs.existsSync(path.join(out, f)) ? JSON.parse(fs.readFileSync(path.join(out, f), 'utf8')) : {};
   const before = read('manifest.json');
@@ -69,11 +72,6 @@ async function main(out) {
     ids[t.dir] = await wikidata(t, before[t.name] || 0);
     manifest[t.name] = ids[t.dir].size;
   }
-  // one Kinopoisk id for the film and the series of one TMDB number: Wikidata has it wrong for one of them, neither stays, nor
-  // the title that has it by its IMDb id
-  const mixed = new Set();
-  const unmix = () => { for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); mixed.add(kp); } };
-  unmix();
   drop(ids, verdicts);
   let left = 190; // requests; the free key has 200 a day
   const tmdb = TABLES.filter((t) => t.list);
@@ -107,10 +105,12 @@ async function main(out) {
     ids[dir] = merge(ids[dir], answers[dir]);
     console.log(dir, Object.keys(answers[dir]).length, 'answered so far');
   }
-  unmix(); // the API's answers bring more of them
+  drop(ids, verdicts); // the API gives some of the refused ids again
+  // one Kinopoisk id for the film and the series of one TMDB number, not checked yet: wrong for one of them, neither stays, nor
+  // the title that has it by its IMDb id
+  const mixed = new Set();
+  for (const [n, kp] of ids.m) if (ids.t.get(n) === kp) { ids.m.delete(n); ids.t.delete(n); mixed.add(kp); }
   for (const [n, kp] of ids.i) if (mixed.has(kp)) ids.i.delete(n);
-  // what people found wrong, by hand: {"t": {"TMDB number": Kinopoisk id, or 0 for none}}
-  const fixes = JSON.parse(fs.readFileSync(new URL('../fixes.json', import.meta.url), 'utf8'));
   for (const { dir, name } of TABLES) {
     for (const [n, kp] of Object.entries(fixes[dir])) kp ? ids[dir].set(+n, kp) : ids[dir].delete(+n);
     const all = Object.values(verdicts[dir]);
