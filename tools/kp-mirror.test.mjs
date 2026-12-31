@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { idsIn, merge, pick, rest } from './kp-api.mjs';
 import { check, drop, sameTitle } from './kp-check.mjs';
+import { airs, same as sameItem, sources } from './kp-lists.mjs';
 import { enough, fileOf, table } from './kp-mirror.mjs';
 
 // two ids for one title: none; one id for two titles: neither
@@ -15,6 +16,16 @@ assert.equal(fileOf(133093), '997.json');
 assert.equal(fileOf(1025), '001.json');
 assert.ok(enough(253792, 253000, 200000) && enough(253792, 0, 200000));
 assert.ok(!enough(150000, 0, 200000) && !enough(210000, 253792, 200000));
+
+// popular lists: a new year has no films of its own yet; a title is never found by its name alone
+assert.match(sources(new Date('2027-01-01')).newFilms[0], /yearFrom=2026&/);
+assert.match(sources(new Date('2027-04-01')).newFilms[0], /yearFrom=2027&/);
+const tree = { nameRu: 'Ёлки 13', year: 2026 };
+const tree13 = { title: 'ЕЛКИ-13', release_date: '2025-12-20' };
+assert.equal(sameItem(tree, [{ title: 'Ёлки', release_date: '2026-12-01' }, { title: 'Ёлки 13', release_date: '2010-12-01' }, tree13]), tree13);
+assert.equal(sameItem({ nameRu: 'Ёлки 13' }, [tree13]), undefined);
+const now = new Date('2026-12-31');
+assert.ok(airs({ next_episode_to_air: { air_date: '2027-01-05' } }, now) && !airs({ last_episode_to_air: { air_date: '2026-12-01' } }, now) && !airs({}, now));
 
 const ids = new Map([[603, 301]]);
 const answers = { 603: [999, 1], 20: [50, 1], 21: [301, 1], 22: [60, 1], 23: [60, 1], 24: [0, 1], 25: [0, 25] };

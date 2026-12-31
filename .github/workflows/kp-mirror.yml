@@ -39,6 +39,7 @@ jobs:
       - run: node tools/kp-mirror.mjs data
         env:
           POISKKINO_KEY: ${{ secrets.POISKKINO_KEY }} # 200 requests a day
+          KP_KEY: ${{ secrets.KP_KEY }} # kinopoiskapiunofficial.tech, 500 a day: about 40 here
       - name: Publish to kp-data
         run: |
           cd data

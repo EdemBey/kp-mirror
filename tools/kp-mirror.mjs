@@ -2,12 +2,13 @@
 // not (kp-api.mjs), Wikidata's own checked (kp-check.mjs), as small JSON files for GitHub Pages:
 //   node tools/kp-mirror.mjs <out folder>
 // m/NNN.json: films by TMDB id, t/NNN.json: series by TMDB id (TMDB numbers them apart), i/NNN.json: both by IMDb id. NNN = the
-// number % 1024: i/997.json {"133093": 301} (tt0133093 → 301). manifest.json: when, how many Wikidata gave.
+// number % 1024: i/997.json {"133093": 301} (tt0133093 → 301). With KP_KEY set, lists/ru.json: what is popular (kp-lists.mjs). manifest.json: when, how many Wikidata gave.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ask, merge, pick, refused, rest, tmdbTitles } from './kp-api.mjs';
 import { check, drop } from './kp-check.mjs';
+import { lists } from './kp-lists.mjs';
 
 export const FILES = 1024;
 export const fileOf = (n) => String(n % FILES).padStart(3, '0') + '.json';
@@ -120,6 +121,11 @@ async function main(out) {
     fs.mkdirSync(path.join(out, dir), { recursive: true });
     files.forEach((f, i) => fs.writeFileSync(path.join(out, dir, fileOf(i)), JSON.stringify(f)));
     console.log(name, manifest[name], 'from wikidata,', ids[dir].size, 'in all');
+  }
+  if (process.env.KP_KEY) {
+    const popular = await lists(read('lists/ru.json'), ids, process.env.KP_KEY);
+    fs.mkdirSync(path.join(out, 'lists'), { recursive: true });
+    fs.writeFileSync(path.join(out, 'lists/ru.json'), JSON.stringify(popular));
   }
   fs.writeFileSync(path.join(out, 'api.json'), JSON.stringify(answers));
   fs.writeFileSync(path.join(out, 'checked.json'), JSON.stringify(verdicts));
